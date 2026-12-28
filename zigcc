@@ -1,0 +1,35 @@
+#!/bin/sh
+# C compiler for cgo, and C++ compiler when it is called as zigcpp: runs zig for the platform that go builds for.
+#
+# go passes GOOS, GOARCH and GOARM. The targets with musl give static binaries, which run on every distribution and in an
+# empty image. ZIGTARGET replaces the choice, for example ZIGTARGET=aarch64-linux-gnu.
+set -eu
+
+case ${0##*/} in
+  zigcpp) tool=c++ ;;
+  *) tool=cc ;;
+esac
+
+if [ -n "${ZIGTARGET:-}" ]; then
+  exec zig "$tool" -target "$ZIGTARGET" "$@"
+fi
+
+platform=${GOOS:-linux}/${GOARCH:-amd64}
+if [ "$platform" = linux/arm ]; then platform=linux/arm/v${GOARM:-7}; fi
+
+# Without a CPU, Zig compiles C for ARMv7. That is wrong for v6, and for v5 it is the only choice: Zig has no atomic
+# operations for ARMv5, so nothing would link.
+case $platform in
+  linux/386) set -- -target x86-linux-musl "$@" ;;
+  linux/amd64) set -- -target x86_64-linux-musl "$@" ;;
+  linux/arm/v5*) set -- -target arm-linux-musleabi "$@" ;;
+  linux/arm/v6*) set -- -target arm-linux-musleabihf -mcpu=arm1176jzf_s "$@" ;;
+  linux/arm/v7*) set -- -target arm-linux-musleabihf "$@" ;;
+  linux/arm64) set -- -target aarch64-linux-musl "$@" ;;
+  *)
+    echo "${0##*/}: no target for $platform, set ZIGTARGET" >&2
+    exit 1
+    ;;
+esac
+
+exec zig "$tool" "$@"
