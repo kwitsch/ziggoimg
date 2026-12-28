@@ -1,113 +1,57 @@
 name: Scan Latest Image & Rebuild on security vulnerability
 
+# A rebuild takes the current versions of Go and of the Alpine packages.
 on:
   workflow_dispatch:
   schedule:
     - cron: "0 0 * * *"
 
 permissions:
-  security-events: write
-  actions: read
   contents: read
-  packages: write
 
 concurrency:
   group: latest-image-scan
   cancel-in-progress: true
 
 jobs:
-  image-scan:
-    name: Image vulnerability scan
+  scan:
     runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.scan.outcome }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-
+          persist-credentials: false
       - name: Scan for vulnerabilities
-        uses: crazy-max/ghaction-container-scan@v3
+        id: scan
+        continue-on-error: true
+        uses: crazy-max/ghaction-container-scan@d8ace562d54d4048970c461574c0b5c85d23f010 # v4.2.0
         with:
           image: ghcr.io/kwitsch/ziggoimg:latest
           severity_threshold: MEDIUM
           dockerfile: ./Dockerfile
 
-  fetch:
-    name: Fetch Zig directory for ${{ vars.LATEST_ZIG_VERSION }}
-    needs: image-scan
-    if: failure()
-    uses: kwitsch/ziggoimg/.github/workflows/get-zigdir.yml@main
+  rebuild:
+    needs: scan
+    if: needs.scan.outputs.result == 'failure'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish.yml
     with:
-      zig_version: ${{ vars.LATEST_ZIG_VERSION }}
+      release: true
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
-  docker:
-    name: Build Docker image
-    needs: fetch
+  rescan:
+    needs: rebuild
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-
-      - name: Cache Zig directory
-        id: cache-zigdir
-        uses: actions/cache/restore@v4
-        with:
-          key: zigdir-${{ vars.LATEST_ZIG_VERSION }}
-          path: |
-            zigdir
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Login to Docker Hub Container Registry
-        uses: docker/login-action@v3
-        with:
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: kwitsch/ziggoimg,ghcr.io/kwitsch/ziggoimg
-          tags: |
-            type=semver,pattern={{version}},value=v${{ vars.LATEST_ZIG_VERSION }}
-            type=semver,pattern={{major}},value=v${{ vars.LATEST_ZIG_VERSION }}
-            type=semver,pattern={{major}}.{{minor}},value=v${{ vars.LATEST_ZIG_VERSION }}
-
-      - name: Build and push
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          annotations: ${{ steps.meta.outputs.annotations }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  image-rescan:
-    name: Image vulnerability rescan
-    needs: docker
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
+          persist-credentials: false
       - name: Scan for vulnerabilities
-        uses: crazy-max/ghaction-container-scan@v3
+        uses: crazy-max/ghaction-container-scan@d8ace562d54d4048970c461574c0b5c85d23f010 # v4.2.0
         with:
           image: ghcr.io/kwitsch/ziggoimg:latest
           severity_threshold: MEDIUM
